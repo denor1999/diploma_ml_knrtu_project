@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Во время ИИ</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="header-inner">
+          <a class="logo" href="/">
+            <span class="logo-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="8.25" stroke="currentColor" stroke-width="1.8" />
+                <path d="M12 7.8V12l2.8 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              </svg>
+            </span>
+            Во время ИИ
+          </a>
+          <p class="tagline">Меньше догадок. Больше путешествий.</p>
+        </div>
+      </header>
+
+      <main>
+        <div class="page">
+          <section class="hero">
+            <div>
+              <h1>Добро пожаловать!</h1>
+              <p class="lede">
+                Сервис подсказывает, покупать билет сейчас или немного подождать.
+                Оценку считает модель, а не интуиция.
+              </p>
+            </div>
+            <article class="hero-card">
+              <div class="hero-card-art" aria-hidden="true">
+                <span class="orbit"></span>
+                <span class="dash-orbit"></span>
+                <strong>7 дней</strong>
+              </div>
+              <div class="hero-float">
+                <div>
+                  <strong>Москва → Сочи</strong>
+                  <span>Ожидаемая цена и рекомендация</span>
+                </div>
+                <span class="pill pill-buy">Покупать сейчас</span>
+              </div>
+            </article>
+          </section>
+
+          <section class="search-panel">
+            <div class="search-head">
+              <h2>Как ИИ считает результат</h2>
+              <p>Не магия, а табличная модель</p>
+            </div>
+            <ol class="steps">
+              <li>
+                <strong>Собираем признаки рейса</strong>
+                <p>Маршрут, дата, сколько дней до вылета, сезонность и недавняя динамика цены. Это обычные числа, а не «понимание» текста.</p>
+              </li>
+              <li>
+                <strong>Прогоняем их через LightGBM</strong>
+                <p>Градиентный бустинг собирает много неглубоких деревьев. Каждое дерево чуть уточняет оценку: цена скорее вырастет или скорее упадёт.</p>
+              </li>
+              <li>
+                <strong>Отдаём прогноз и вклад факторов</strong>
+                <p>Вы видите ожидаемую цену на неделю вперёд и какие признаки её подняли или опустили. Решение «покупать или подождать» следует из этого расчёта.</p>
+              </li>
+            </ol>
+          </section>
+
+          <section class="trust">
+            <div class="section-head">
+              <h2>По каким признакам строится прогноз</h2>
+              <p>Модель смотрит на несколько независимых источников: тарифы агрегаторов, расписание рейсов и календарь сезона. Ни один из них сам по себе не решает, покупать или ждать.</p>
+            </div>
+            <div class="feature-row">
+              <article>
+                <h3>История цены</h3>
+                <p>Как вёл себя тариф на этом маршруте последние недели: рос, падал или держался около одного уровня.</p>
+              </article>
+              <article>
+                <h3>Дни до вылета</h3>
+                <p>Чем ближе дата, тем сильнее обычно меняется цена. Этот горизонт — один из главных сигналов для рекомендации.</p>
+              </article>
+              <article>
+                <h3>Сезон поездки</h3>
+                <p>Праздники, каникулы и типичный спрос на направление: юг летом ведёт себя иначе, чем осенний городской рейс.</p>
+              </article>
+              <article>
+                <h3>Текущий спрос</h3>
+                <p>Насколько активно ищут этот маршрут прямо сейчас относительно обычного уровня для тех же дат.</p>
+              </article>
+              <article>
+                <h3>Конкуренция авиакомпаний</h3>
+                <p>Сколько прямых рейсов и перевозчиков на направлении. Больше предложений — чаще ниже давление на тариф.</p>
+              </article>
+              <article>
+                <h3>Несколько источников</h3>
+                <p>Цена берётся из витрин, насыщенность рынка — из расписания, сезонность — из календаря. Так модель не опирается на одну витрину.</p>
+              </article>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <div class="footer-inner">
+          <p>© 2026 Во время · Решение за вами, данные за нами.</p>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>
