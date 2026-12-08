@@ -2,9 +2,8 @@ from pathlib import Path
 
 import joblib
 import numpy as np
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from lightgbm import LGBMClassifier
+from sklearn.model_selection import train_test_split
 
 from app.config import settings
 
@@ -28,7 +27,7 @@ def model_exists(path: Path | None = None) -> bool:
     return resolve_path(path).is_file()
 
 
-def load_pipeline(path: Path | None = None) -> Pipeline:
+def load_pipeline(path: Path | None = None) -> LGBMClassifier:
     model_path = resolve_path(path)
     if not model_path.is_file():
         raise ModelNotTrainedError(
@@ -37,7 +36,7 @@ def load_pipeline(path: Path | None = None) -> Pipeline:
     return joblib.load(model_path)
 
 
-def save_pipeline(pipeline: Pipeline, path: Path | None = None) -> Path:
+def save_pipeline(pipeline: LGBMClassifier, path: Path | None = None) -> Path:
     model_path = resolve_path(path)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(pipeline, model_path)
@@ -60,21 +59,34 @@ def train_stub(
     path: Path | None = None,
 ) -> dict[str, object]:
     x, y = _synthetic_dataset(n_samples=n_samples, random_state=random_state)
-    pipeline = Pipeline(
-        [
-            ("scaler", StandardScaler()),
-            ("clf", LogisticRegression(max_iter=1000)),
-        ]
+    x_train, x_val, y_train, y_val = train_test_split(
+        x,
+        y,
+        test_size=0.25,
+        random_state=random_state,
     )
-    pipeline.fit(x, y)
-    saved_to = save_pipeline(pipeline, path)
-    accuracy = float(pipeline.score(x, y))
+    model = LGBMClassifier(
+        n_estimators=80,
+        learning_rate=0.1,
+        num_leaves=15,
+        min_child_samples=5,
+        random_state=random_state,
+        verbosity=-1,
+    )
+    model.fit(x_train, y_train)
+    saved_to = save_pipeline(model, path)
     return {
+        "model": "lightgbm",
         "samples": n_samples,
         "n_features": N_FEATURES,
         "feature_names": list(FEATURE_NAMES),
-        "classes": [0, 1],
-        "train_accuracy": accuracy,
+        "classes": [int(label) for label in model.classes_],
+        "train_accuracy": float(model.score(x_train, y_train)),
+        "validation_accuracy": float(model.score(x_val, y_val)),
+        "feature_importances": {
+            name: float(score)
+            for name, score in zip(FEATURE_NAMES, model.feature_importances_, strict=True)
+        },
         "path": str(saved_to),
     }
 

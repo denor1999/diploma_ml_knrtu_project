@@ -7,7 +7,7 @@ from app.api.openai import router as openai_router
 
 app = FastAPI(
     title="Diploma ML Service",
-    description="Local FastAPI backend: OpenAI-compatible chat via Ollama and a stub ML pipeline.",
+    description="Local FastAPI backend: OpenAI-compatible chat via Ollama and a LightGBM classifier.",
     version="0.1.0",
 )
 
