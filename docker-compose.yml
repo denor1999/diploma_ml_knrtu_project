@@ -24,26 +24,16 @@ services:
       - ollama
     restart: unless-stopped
 
-  open-webui:
-    image: ghcr.io/open-webui/open-webui:main
-    container_name: diploma-open-webui
+  frontend:
+    build:
+      context: ./frontend
+    container_name: diploma-frontend
     ports:
-      - "3000:8080"
-    environment:
-      OPENAI_API_BASE_URL: http://backend:8000/v1
-      OPENAI_API_KEY: sk-local
-      WEBUI_AUTH: "false"
-      # Chat does not need the local embedding model. Loading it blocks startup
-      # on a Hugging Face download, so the UI port stays closed.
-      RAG_EMBEDDING_MODEL: ""
-      ENABLE_PERSISTENT_CONFIG: "false"
+      - "3000:80"
     depends_on:
       - backend
-    volumes:
-      - open_webui_data:/app/backend/data
     restart: unless-stopped
 
 volumes:
   ollama_data:
-  open_webui_data:
   backend_models:
