@@ -1,0 +1,9 @@
+.env
+.idea/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/models/*.joblib
+.pytest_cache/
+.ruff_cache/
