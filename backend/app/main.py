@@ -42,6 +42,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class ApplicationJsonAsAppJson:
+    """FastAPI 0.165 parses JSON only when the media type main part is ``app``.
+
+    Spring and other clients send the standard ``application/json``. Rewrite that
+    header before routing so the body is read as an object.
+    """
+
+    def __init__(self, asgi_app):
+        self.asgi_app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = []
+            for key, value in scope["headers"]:
+                if key == b"content-type" and value.startswith(b"application/json"):
+                    value = b"app/json" + value[len(b"application/json") :]
+                headers.append((key, value))
+            scope = {**scope, "headers": headers}
+        await self.asgi_app(scope, receive, send)
+
+
+app.add_middleware(ApplicationJsonAsAppJson)
+
 app.include_router(health_router)
 app.include_router(openai_router)
 app.include_router(ml_router)
