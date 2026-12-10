@@ -14,7 +14,7 @@ FastAPI :8000 → Ollama :11434   (чат, если понадобится по�
 
 ## Запуск
 
-```powershell
+```shell
 docker compose up -d --build
 ```
 
@@ -40,7 +40,7 @@ docker compose up -d --build
 
 Пример обучения и прогноза:
 
-```powershell
+```shell
 curl -X POST http://localhost:8000/api/v1/train
 curl -X POST http://localhost:8000/api/v1/forecast -H "Content-Type: application/json" -d "{\"from\": \"SVO\", \"to\": \"AER\", \"date\": \"2026-11-24\"}"
 ```
