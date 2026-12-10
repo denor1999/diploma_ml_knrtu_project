@@ -1,9 +1,3 @@
-"""Compare LightGBM and a fine-tuned Chronos-2 on the same held-out dates.
-
-Train on collection dates before the 75% cut. Score price 7 days ahead on the
-later dates. The lower MAE decides which model the service keeps.
-"""
-
 from __future__ import annotations
 
 import json
