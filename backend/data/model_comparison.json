@@ -1,0 +1,60 @@
+{
+  "split": {
+    "train_before": "2026-10-23",
+    "held_out_rows": 496,
+    "target": "target_price_7d"
+  },
+  "lightgbm": {
+    "n": 496,
+    "mae": 72.94,
+    "mse": 20259.42,
+    "rmse": 142.34,
+    "r2": 0.9919
+  },
+  "chronos2_lora": {
+    "n": 496,
+    "mae": 290.46,
+    "mse": 121329.56,
+    "rmse": 348.32,
+    "r2": 0.9517
+  },
+  "examples": [
+    {
+      "route": "SVO-AER",
+      "departure_date": "2026-12-02",
+      "collected_on": "2026-10-23",
+      "current_price": 8607,
+      "actual_7d": 8703,
+      "lightgbm": 8551,
+      "chronos2": 8497
+    },
+    {
+      "route": "SVO-KZN",
+      "departure_date": "2026-12-02",
+      "collected_on": "2026-10-23",
+      "current_price": 5393,
+      "actual_7d": 5769,
+      "lightgbm": 5746,
+      "chronos2": 5410
+    },
+    {
+      "route": "SVO-KGD",
+      "departure_date": "2026-12-02",
+      "collected_on": "2026-10-23",
+      "current_price": 7247,
+      "actual_7d": 7514,
+      "lightgbm": 7560,
+      "chronos2": 7226
+    },
+    {
+      "route": "SVO-LED",
+      "departure_date": "2026-12-02",
+      "collected_on": "2026-10-23",
+      "current_price": 4579,
+      "actual_7d": 4845,
+      "lightgbm": 4847,
+      "chronos2": 4545
+    }
+  ],
+  "selected": "lightgbm"
+}
