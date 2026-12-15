@@ -18,15 +18,12 @@ class Settings(BaseSettings):
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
     ml_model_path: Path = Path("models/pipeline.joblib")
-    dataset_path: Path = Path("data/feature_rows.csv")
+    database_url: str = ""
+    rabbitmq_url: str = ""
 
     @property
     def resolved_ml_model_path(self) -> Path:
         return self._resolve(self.ml_model_path)
-
-    @property
-    def resolved_dataset_path(self) -> Path:
-        return self._resolve(self.dataset_path)
 
     @staticmethod
     def _resolve(path: Path) -> Path:
