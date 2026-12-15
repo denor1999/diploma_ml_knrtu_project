@@ -3,9 +3,20 @@ services:
     image: ollama/ollama:latest
     container_name: diploma-ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: diploma-rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?Set RABBITMQ_DEFAULT_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}
     restart: unless-stopped
 
   backend:
@@ -15,13 +26,21 @@ services:
     ports:
       - "8000:8000"
     environment:
+      TZ: ${TZ:-Europe/Samara}
       OLLAMA_BASE_URL: http://ollama:11434
       DEFAULT_MODEL: ${DEFAULT_MODEL:-llama3.2:1b}
-      ML_MODEL_PATH: models/pipeline.joblib
+      ML_MODEL_PATH: ${ML_MODEL_PATH:-models/pipeline.joblib}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:?}:${RABBITMQ_DEFAULT_PASS:?}@rabbitmq:5672/
+      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@${POSTGRES_HOST:-host.docker.internal}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:?}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - backend_models:/app/models
+      - ./backend/app:/app/app
+      - ./backend/data:/app/data
     depends_on:
       - ollama
+      - rabbitmq
     restart: unless-stopped
 
   frontend:
