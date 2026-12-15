@@ -37,20 +37,9 @@ services:
     volumes:
       - backend_models:/app/models
       - ./backend/app:/app/app
-      - ./backend/data:/app/data
     depends_on:
       - ollama
       - rabbitmq
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./frontend
-    container_name: diploma-frontend
-    ports:
-      - "3000:80"
-    depends_on:
-      - backend
     restart: unless-stopped
 
 volumes:
