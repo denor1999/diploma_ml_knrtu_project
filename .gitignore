@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 backend/models/*.joblib
+backend/data/online/
 backend/models/chronos-2-finetuned/
 .pytest_cache/
 .ruff_cache/
