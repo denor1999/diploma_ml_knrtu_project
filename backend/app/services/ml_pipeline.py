@@ -16,6 +16,7 @@ from app.services.fare_explain import (
     build_forecast_series,
     build_history,
     format_updated_at,
+    recommendation,
 )
 from app.services.fare_features import (
     DEST_INDEX,
@@ -26,7 +27,6 @@ from app.services.fare_features import (
     build_feature_vector,
     compute_horizon_days,
     features_for_request,
-    holiday_features as _holiday_features,
 )
 from app.services.fare_repository import (
     DatasetNotFoundError,
@@ -85,6 +85,53 @@ def _matrix(rows: list[dict], codes: dict[str, int]) -> tuple[np.ndarray, np.nda
     y = np.asarray([row["target_price"] for row in rows], dtype=float)
     return x, y
 
+def _regressor(random_state: int) -> LGBMRegressor:
+    return LGBMRegressor(
+        n_estimators=200,
+        learning_rate=0.05,
+        num_leaves=31,
+        min_child_samples=20,
+        random_state=random_state,
+        verbosity=-1,
+    )
+
+def _split_by_collected(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    collected = sorted({row["collected_on"] for row in rows})
+    cut_at = collected[max(int(len(collected) * 0.75), 1)]
+    train_rows = [row for row in rows if row["collected_on"] < cut_at]
+    val_rows = [row for row in rows if row["collected_on"] >= cut_at]
+    if not train_rows or not val_rows:
+        split = max(len(rows) // 4, 1)
+        train_rows, val_rows = rows[:-split], rows[-split:]
+    return train_rows, val_rows
+
+def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
+    residuals = y_true - y_pred
+    return {
+        "mae": round(float(mean_absolute_error(y_true, y_pred)), 1),
+        "mape": round(float(np.mean(np.abs(residuals) / np.clip(np.abs(y_true), 1.0, None)) * 100), 2),
+        "r2": round(float(r2_score(y_true, y_pred)), 4),
+    }
+
+def _horizon_bucket(days: int) -> str:
+    if days <= 7:
+        return "1-7"
+    if days <= 30:
+        return "8-30"
+    return "31-60"
+
+def _metrics_by_horizon(val_rows: list[dict], y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, object]:
+    buckets: dict[str, dict[str, list[float]]] = {}
+    for row, actual, predicted in zip(val_rows, y_true, y_pred, strict=True):
+        name = _horizon_bucket(int(row["horizon_days"]))
+        bucket = buckets.setdefault(name, {"y": [], "p": []})
+        bucket["y"].append(float(actual))
+        bucket["p"].append(float(predicted))
+    return {
+        name: {**_regression_metrics(np.asarray(item["y"]), np.asarray(item["p"])), "samples": len(item["y"])}
+        for name, item in buckets.items()
+    }
+
 def train_from_dataset(
     dsn: str | None = None,
     model_path: Path | None = None,
@@ -96,36 +143,26 @@ def train_from_dataset(
     if len(base_rows) < 20:
         raise DatasetNotFoundError("Table public.feature_rows does not contain enough rows to train.")
 
-    collected = sorted({row["collected_on"] for row in base_rows})
-    cut_at = collected[max(int(len(collected) * 0.75), 1)]
-    train_rows = [row for row in base_rows if row["collected_on"] < cut_at]
-    val_rows = [row for row in base_rows if row["collected_on"] >= cut_at]
-    if not train_rows or not val_rows:
-        split = max(len(base_rows) // 4, 1)
-        train_rows, val_rows = base_rows[:-split], base_rows[-split:]
-
     online_rows = [row for row in _read_rows(db_dsn, source="online") if row["target_price"] is not None]
-    train_rows = train_rows + online_rows
     rows = base_rows + online_rows
+    train_rows, val_rows = _split_by_collected(rows)
 
     codes = {code: idx for idx, code in enumerate(sorted({r["origin"] for r in rows} | {r["dest"] for r in rows}))}
     x_train, y_train = _matrix(train_rows, codes)
     x_val, y_val = _matrix(val_rows, codes)
 
-    model = LGBMRegressor(
-        n_estimators=200,
-        learning_rate=0.05,
-        num_leaves=31,
-        min_child_samples=20,
-        random_state=random_state,
-        verbosity=-1,
-    )
-    model.fit(x_train, y_train, categorical_feature=[ORIGIN_INDEX, DEST_INDEX])
-    predicted = model.predict(x_val)
+    holdout = _regressor(random_state)
+    holdout.fit(x_train, y_train, categorical_feature=[ORIGIN_INDEX, DEST_INDEX])
+    predicted = holdout.predict(x_val)
     residuals = y_val - predicted
+    metrics = _regression_metrics(y_val, predicted)
+
+    production = _regressor(random_state)
+    x_all, y_all = _matrix(rows, codes)
+    production.fit(x_all, y_all, categorical_feature=[ORIGIN_INDEX, DEST_INDEX])
     saved_to = save_bundle(
         {
-            "model": model,
+            "model": production,
             "airports": codes,
             "residual_low": float(np.quantile(residuals, 0.1)),
             "residual_high": float(np.quantile(residuals, 0.9)),
@@ -144,13 +181,14 @@ def train_from_dataset(
         "online_samples": len(online_rows),
         "train_samples": len(train_rows),
         "validation_samples": len(val_rows),
-        "validation_mae": round(float(mean_absolute_error(y_val, predicted)), 1),
-        "validation_mape": round(float(np.mean(np.abs(residuals) / np.clip(np.abs(y_val), 1.0, None)) * 100), 2),
-        "validation_r2": round(float(r2_score(y_val, predicted)), 4),
+        "validation_mae": metrics["mae"],
+        "validation_mape": metrics["mape"],
+        "validation_r2": metrics["r2"],
+        "validation_by_horizon": _metrics_by_horizon(val_rows, y_val, predicted),
         "routes": sorted({f"{r['origin']}-{r['dest']}" for r in rows}),
         "feature_names": list(FEATURE_NAMES),
         "feature_importances": {
-            name: int(score) for name, score in zip(FEATURE_NAMES, model.feature_importances_, strict=True)
+            name: int(score) for name, score in zip(FEATURE_NAMES, production.feature_importances_, strict=True)
         },
         "path": str(saved_to),
     }
@@ -203,27 +241,44 @@ def forecast(
         features = max(matched, key=lambda row: row["collected_on"])
         as_of, exact = features["collected_on"], True
     else:
-        as_of = max(row["collected_on"] for row in base_rows)
-        nearest = min(
-            (row for row in base_rows if row["collected_on"] == as_of),
-            key=lambda row: abs((row["departure_date"] - departure).days),
-        )
-        features, exact = features_for_request(nearest, departure, as_of), False
+        as_of = max(row["collected_on"] for row in route_rows)
+        try:
+            features, exact = features_for_request(route_rows, departure, as_of), False
+        except ValueError as exc:
+            raise UnknownRouteError(str(exc)) from exc
 
-    horizon = compute_horizon_days(departure, as_of)
-    features = {**features, "horizon_days": horizon}
+    days_left = max((departure - current_day).days, 0)
+    horizon = compute_horizon_days(departure, current_day)
+    features = {
+        **features,
+        "days_to_departure": days_left,
+        "horizon_days": horizon,
+    }
 
-    bundle = ensure_trained(dsn=db_dsn)
+    bundle = load_bundle()
+    if (
+        bundle.get("horizon_days") != FORECAST_HORIZON_DAYS
+        or bundle.get("feature_names") != list(FEATURE_NAMES)
+    ):
+        raise ModelNotTrainedError("Saved model is incompatible. Train again via POST /api/v1/train.")
     vector = _vector(features, bundle["airports"]).reshape(1, -1)
     model: LGBMRegressor = bundle["model"]
     current = int(round(features["current_price"]))
     expected = int(round(max(float(model.predict(vector)[0]), 1000)))
-    base, factors = build_factors(model.predict(vector, pred_contrib=True)[0], features, departure, as_of, expected)
+    base, factors = build_factors(
+        model.predict(vector, pred_contrib=True)[0],
+        features,
+        departure,
+        current_day,
+        expected,
+    )
 
     low = min(expected + int(round(bundle["residual_low"])), expected)
     high = max(expected + int(round(bundle["residual_high"])), expected)
     if high - low < 200:
         low, high = low - 100, high + 100
+    low = max(low, 1000)
+    horizon_date = current_day + timedelta(days=horizon)
 
     return {
         "from": origin,
@@ -231,25 +286,20 @@ def forecast(
         "date": departure.isoformat(),
         "current": current,
         "expected": expected,
-        "low": max(low, 1000),
+        "low": low,
         "high": high,
         "base": base,
         "deltaDay": int(round((expected - current) / horizon)),
         "factors": factors,
-        "rec": "buy" if expected > current + 200 else "wait",
-        "history": build_history(route_rows, features["departure_date"], as_of, current),
-        "forecast": build_forecast_series(as_of, current, expected, horizon),
+        "rec": recommendation(current, expected, low, high, horizon),
+        "exact": exact,
+        "priceSource": "observed" if exact else "interpolated",
+        "staleDays": max((current_day - as_of).days, 0),
+        "forecastMode": "endpoint",
+        "history": build_history(route_rows, departure, as_of, current),
+        "forecast": build_forecast_series(current_day, current, expected, horizon),
         "updatedAt": format_updated_at(as_of),
-        "horizonDate": (as_of + timedelta(days=horizon)).isoformat(),
-        "_event": {
-            "type": "forecast",
-            "origin": origin,
-            "dest": destination,
-            "departure_date": departure.isoformat(),
-            "collected_on": as_of.isoformat(),
-            "current_price": current,
-            "exact": exact,
-        },
+        "horizonDate": horizon_date.isoformat(),
     }
 
 def dataset_summary(dsn: str | None = None) -> dict[str, object]:
@@ -261,4 +311,5 @@ def dataset_summary(dsn: str | None = None) -> dict[str, object]:
         "source": "public.feature_rows",
         "rows": len(base_rows),
         "online_rows": len(online_rows),
+        "routes": sorted({f"{row['origin']}-{row['dest']}" for row in base_rows}),
     }

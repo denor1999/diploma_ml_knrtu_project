@@ -4,6 +4,7 @@ import logging
 import time
 
 from app.config import settings
+from app.services.ml_pipeline import InvalidDepartureDateError, UnknownRouteError
 from app.services.online_training import handle_message
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,14 @@ def _consume() -> None:
         try:
             result = handle_message(json.loads(body))
             logger.info("Fare queue handled a message: %s", result)
+        except (InvalidDepartureDateError, UnknownRouteError, ValueError, KeyError, json.JSONDecodeError):
+            logger.exception("Fare queue message is invalid and will not be retried.")
+            ch.basic_ack(delivery_tag=method.delivery_tag)
+            return
         except Exception:
             logger.exception("Fare queue message was not applied.")
+            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+            return
         ch.basic_ack(delivery_tag=method.delivery_tag)
 
     channel.basic_consume(queue=QUEUE, on_message_callback=_on_message)

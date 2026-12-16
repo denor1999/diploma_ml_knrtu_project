@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 
@@ -72,17 +72,97 @@ def holiday_features(day: date) -> tuple[int, int]:
     upcoming = min((holiday - day).days for holiday in holidays if holiday > day)
     return 0, min(upcoming, 30)
 
-def features_for_request(nearest: dict, departure: date, as_of: date) -> dict:
+def price_lags(
+    prices_by_collected: dict[date, float],
+    collected_on: date,
+    current_price: float,
+) -> tuple[int, int, int]:
+    def at(days_back: int) -> int:
+        target_day = collected_on - timedelta(days=days_back)
+        if target_day in prices_by_collected:
+            return int(round(float(prices_by_collected[target_day])))
+        earlier = [day for day in prices_by_collected if day <= target_day]
+        if earlier:
+            return int(round(float(prices_by_collected[max(earlier)])))
+        return int(round(float(current_price)))
+
+    return at(1), at(7), at(14)
+
+
+def min_fare_gone_streak(
+    prices_by_collected: dict[date, float],
+    collected_on: date,
+    current_price: float,
+) -> int:
+    history = dict(prices_by_collected)
+    history[collected_on] = current_price
+    min_fare = min(history.values())
+    threshold = float(min_fare) * 1.02
+    streak = 0
+    for back in range(14):
+        price = history.get(collected_on - timedelta(days=back))
+        if price is None or float(price) <= threshold:
+            break
+        streak += 1
+    return streak
+
+
+def inventory_source(route_rows: list[dict], departure: date) -> dict:
+    same_departure = [row for row in route_rows if row["departure_date"] == departure]
+    pool = same_departure or route_rows
+    return max(pool, key=lambda row: (row["collected_on"], row["departure_date"]))
+
+
+def features_for_request(route_rows: list[dict], departure: date, as_of: date) -> dict:
+    snapshot = [row for row in route_rows if row["collected_on"] == as_of]
+    if not snapshot:
+        raise ValueError(f"No fare snapshot on {as_of.isoformat()}.")
+
+    prev_rows = [row for row in snapshot if row["departure_date"] < departure]
+    next_rows = [row for row in snapshot if row["departure_date"] > departure]
+    prev = max(prev_rows, key=lambda row: row["departure_date"]) if prev_rows else None
+    nxt = min(next_rows, key=lambda row: row["departure_date"]) if next_rows else None
+    if prev is None and nxt is None:
+        raise ValueError(f"No neighboring departures on {as_of.isoformat()}.")
+
+    if prev is not None and nxt is not None:
+        span = (nxt["departure_date"] - prev["departure_date"]).days
+        weight = (departure - prev["departure_date"]).days / span
+        current = float(prev["current_price"]) + weight * (
+            float(nxt["current_price"]) - float(prev["current_price"])
+        )
+        nearest = prev if weight <= 0.5 else nxt
+    else:
+        nearest = prev or nxt
+        current = float(nearest["current_price"])
+
+    prev_price = float(prev["current_price"]) if prev is not None else current
+    next_price = float(nxt["current_price"]) if nxt is not None else current
+    same_departure_prices = {
+        row["collected_on"]: row["current_price"]
+        for row in route_rows
+        if row["departure_date"] == departure and row["collected_on"] < as_of
+    }
+    lag_1, lag_7, lag_14 = price_lags(same_departure_prices, as_of, current)
     holiday, until_holiday = holiday_features(departure)
     days_left = max((departure - as_of).days, 0)
     return {
         **nearest,
         "departure_date": departure,
+        "collected_on": as_of,
         "days_to_departure": days_left,
+        "current_price": current,
+        "lag_1": lag_1,
+        "lag_7": lag_7,
+        "lag_14": lag_14,
         "horizon_days": compute_horizon_days(departure, as_of),
         "month": departure.month,
         "is_ru_holiday": holiday,
         "days_to_holiday": until_holiday,
+        "min_fare_gone_streak": min_fare_gone_streak(same_departure_prices, as_of, current),
+        "neighbor_prev_price": prev_price,
+        "neighbor_next_price": next_price,
+        "neighbor_avg_diff": current - (prev_price + next_price) / 2.0,
     }
 
 def build_feature_vector(row: dict, origin_code: int, dest_code: int) -> np.ndarray:

@@ -1,5 +1,3 @@
-import logging
-import threading
 from datetime import date as DateType
 from typing import Any
 
@@ -9,8 +7,6 @@ from pydantic import BaseModel, Field
 from app.services import broker, ml_pipeline
 from app.services.broker import BrokerUnavailable
 from app.services.ollama_client import OllamaError, ollama_client
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["ml"])
 
@@ -43,17 +39,15 @@ class ObservationRequest(BaseModel):
 @router.post("/forecast")
 def forecast(body: ForecastRequest) -> dict:
     try:
-        quote = ml_pipeline.forecast(body.from_, body.to, body.date)
+        return ml_pipeline.forecast(body.from_, body.to, body.date)
     except ml_pipeline.InvalidDepartureDateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ml_pipeline.UnknownRouteError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ml_pipeline.ModelNotTrainedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ml_pipeline.DatasetNotFoundError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    event = quote.pop("_event", None)
-    if event is not None:
-        threading.Thread(target=_publish_quietly, args=(event,), daemon=True).start()
-    return quote
 
 
 @router.post("/observations", status_code=202)
@@ -72,12 +66,6 @@ def observe(body: ObservationRequest) -> dict:
         raise HTTPException(status_code=503, detail="Очередь дообучения недоступна.") from exc
     return {"queued": True}
 
-
-def _publish_quietly(payload: dict) -> None:
-    try:
-        broker.publish(payload)
-    except BrokerUnavailable:
-        logger.warning("Forecast was served, but the training queue is unavailable.")
 
 @router.get("/ml/status")
 def ml_status() -> dict:

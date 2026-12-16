@@ -8,6 +8,7 @@ from app.services.fare_features import (
     DEST_INDEX,
     FACTOR_GROUPS,
     FEATURE_NAMES,
+    FORECAST_HORIZON_DAYS,
     ORIGIN_INDEX,
 )
 
@@ -22,13 +23,32 @@ _SEASONS = {
 }
 
 def format_updated_at(as_of: date) -> str:
-    return f"{as_of.day} {_MONTHS[as_of.month - 1]} {as_of.year} в 12:40 МСК"
+    return f"{as_of.day} {_MONTHS[as_of.month - 1]} {as_of.year}"
+
+
+def recommendation(
+    current: int,
+    expected: int,
+    low: int,
+    high: int,
+    horizon_days: int,
+) -> str:
+    if current < low:
+        return "buy"
+    if current > high:
+        return "wait"
+    spread = max(high - low, 1)
+    urgency = min(max(horizon_days, 1), FORECAST_HORIZON_DAYS) / FORECAST_HORIZON_DAYS
+    threshold = (spread / 2) * urgency
+    if (expected - current) > threshold:
+        return "buy"
+    return "wait"
 
 def build_factors(
     contributions: np.ndarray,
     row: dict,
     departure: date,
-    as_of: date,
+    decision_day: date,
     expected: int,
 ) -> tuple[int, list[dict[str, object]]]:
     grouped = [
@@ -41,7 +61,7 @@ def build_factors(
     base = int(round(base_raw))
     values = [int(round(raw)) for _, raw in grouped]
     base += expected - (base + sum(values))
-    days_left = max((departure - as_of).days, 0)
+    days_left = max((departure - decision_day).days, 0)
     notes = {
         "Сезон поездки": _season_note(row["month"], row["is_ru_holiday"]),
         "Дни до вылета": _days_note(days_left),
@@ -67,34 +87,24 @@ def build_history(
         (row for row in route_rows if row["departure_date"] == departure),
         key=lambda row: row["collected_on"],
     )
-    if len(series) >= 2:
-        points = [
-            {"date": row["collected_on"].isoformat(), "price": int(round(row["current_price"]))}
-            for row in series[-30:]
-        ]
-        points[-1] = {"date": as_of.isoformat(), "price": current}
-        return points
-
-    anchor = series[-1] if series else route_rows[-1]
     points = [
-        {"date": (as_of - timedelta(days=days_back)).isoformat(), "price": int(round(anchor[key]))}
-        for days_back, key in ((14, "lag_14"), (7, "lag_7"), (1, "lag_1"))
+        {"date": row["collected_on"].isoformat(), "price": int(round(row["current_price"]))}
+        for row in series[-30:]
     ]
-    points.append({"date": as_of.isoformat(), "price": current})
+    stamp = as_of.isoformat()
+    if not points:
+        return [{"date": stamp, "price": current}]
+    if points[-1]["date"] == stamp:
+        points[-1] = {"date": stamp, "price": current}
+    else:
+        points.append({"date": stamp, "price": current})
     return points
 
-def build_forecast_series(as_of: date, current: int, expected: int, horizon: int) -> list[dict[str, object]]:
-    points = []
-    for day in range(horizon + 1):
-        t = day / horizon
-        eased = t * t * (3 - 2 * t)
-        points.append(
-            {
-                "date": (as_of + timedelta(days=day)).isoformat(),
-                "price": int(round(current + (expected - current) * eased)),
-            }
-        )
-    return points
+def build_forecast_series(start: date, current: int, expected: int, horizon: int) -> list[dict[str, object]]:
+    return [
+        {"date": start.isoformat(), "price": current},
+        {"date": (start + timedelta(days=horizon)).isoformat(), "price": expected},
+    ]
 
 def _season_note(month: int, holiday: int) -> str:
     if holiday:

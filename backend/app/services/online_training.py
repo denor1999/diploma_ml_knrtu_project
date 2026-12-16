@@ -11,6 +11,9 @@ from app.services.fare_features import (
     TARGET_COLUMN,
     compute_horizon_days,
     holiday_features,
+    inventory_source,
+    min_fare_gone_streak,
+    price_lags,
 )
 from app.services.fare_repository import read_rows, resolve_dsn
 
@@ -49,6 +52,8 @@ def ingest(
     dest = dest.strip().upper()
     if origin == dest:
         raise ml_pipeline.UnknownRouteError("Origin and destination must differ.")
+    if collected_on > current_day:
+        raise ValueError("Price date cannot be in the future.")
     if collected_on > departure:
         raise ValueError("Price date is after the departure.")
     if current_price <= 0:
@@ -104,9 +109,7 @@ def _new_row(
         if row["departure_date"] == departure and row["collected_on"] < collected_on
     ]
     prices_by_collected = {row["collected_on"]: row["current_price"] for row in same_departure}
-
-    def lag(days_back: int) -> int:
-        return int(round(float(prices_by_collected.get(collected_on - timedelta(days=days_back), price_int))))
+    lag_1, lag_7, lag_14 = price_lags(prices_by_collected, collected_on, price_int)
 
     same_collected = {
         row["departure_date"]: row["current_price"]
@@ -116,15 +119,7 @@ def _new_row(
     prev_price = int(round(float(same_collected.get(departure - timedelta(days=1), price_int))))
     next_price = int(round(float(same_collected.get(departure + timedelta(days=1), price_int))))
     neighbor_avg_diff = int(round(price_int - (prev_price + next_price) / 2.0))
-
-    nearest = min(route_rows, key=lambda row: abs((row["departure_date"] - departure).days))
-    base_threshold = float(nearest["current_price"]) * 0.98
-    streak = 0
-    for back in range(14):
-        day_price = price_int if back == 0 else prices_by_collected.get(collected_on - timedelta(days=back))
-        if day_price is None or float(day_price) <= base_threshold:
-            break
-        streak += 1
+    inventory = inventory_source(all_rows, departure)
 
     holiday, until_holiday = holiday_features(departure)
     days_left = max((departure - collected_on).days, 0)
@@ -135,16 +130,16 @@ def _new_row(
         "collected_on": collected_on,
         "days_to_departure": days_left,
         "current_price": price_int,
-        "lag_1": lag(1),
-        "lag_7": lag(7),
-        "lag_14": lag(14),
+        "lag_1": lag_1,
+        "lag_7": lag_7,
+        "lag_14": lag_14,
         "month": departure.month,
         "is_ru_holiday": bool(holiday),
         "days_to_holiday": until_holiday,
-        "unique_airlines_window": int(nearest["unique_airlines_window"]),
-        "flights_per_day": max(1, int(nearest["flights_per_day"])),
-        "seat_load_proxy": float(nearest["seat_load_proxy"]),
-        "min_fare_gone_streak": streak,
+        "unique_airlines_window": int(inventory["unique_airlines_window"]),
+        "flights_per_day": max(1, int(inventory["flights_per_day"])),
+        "seat_load_proxy": float(inventory["seat_load_proxy"]),
+        "min_fare_gone_streak": min_fare_gone_streak(prices_by_collected, collected_on, price_int),
         "neighbor_prev_price": prev_price,
         "neighbor_next_price": next_price,
         "neighbor_avg_diff": neighbor_avg_diff,
@@ -221,7 +216,10 @@ def _fill_targets_in_db(dsn: str, origin: str, dest: str) -> int:
     sql_target = f"""
         UPDATE public.feature_rows AS dst
         SET {TARGET_COLUMN} = src.current_price,
-            target_price_60d = src.current_price,
+            target_price_60d = CASE
+                WHEN dst.horizon_days = 60 THEN src.current_price
+                ELSE dst.target_price_60d
+            END,
             updated_at = now()
         FROM (
             SELECT departure_date, collected_on, MAX(current_price) AS current_price

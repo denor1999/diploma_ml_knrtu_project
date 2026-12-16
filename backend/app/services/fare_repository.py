@@ -6,11 +6,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.config import settings
-from app.services.fare_features import (
-    FALLBACK_TARGET_COLUMN,
-    LEGACY_TARGET_COLUMN,
-    TARGET_COLUMN,
-)
+from app.services.fare_features import FALLBACK_TARGET_COLUMN, TARGET_COLUMN
 
 class DatasetNotFoundError(Exception):
     pass
@@ -92,7 +88,7 @@ def read_rows(
             COALESCE(neighbor_next_price, current_price) AS neighbor_next_price,
             neighbor_avg_diff,
             horizon_days,
-            COALESCE({TARGET_COLUMN}, {FALLBACK_TARGET_COLUMN}, {LEGACY_TARGET_COLUMN}) AS target_price
+            COALESCE({TARGET_COLUMN}, {FALLBACK_TARGET_COLUMN}) AS target_price
         FROM public.feature_rows
         {where_sql}
         ORDER BY collected_on ASC, departure_date ASC
