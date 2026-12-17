@@ -39,33 +39,21 @@ Ollama зарезервирована для дальнейшей реализа
 
 Пользователь, пароль и имя базы должны совпадать с `POSTGRES_USER`, `POSTGRES_PASSWORD` и `POSTGRES_DB` в `.env`.
 
-### Установка PostgreSQL (Windows)
+### 1. Создание базы
 
-1. Скачайте установщик PostgreSQL 16+ с [postgresql.org](https://www.postgresql.org/download/windows/) (EDB) или `winget install PostgreSQL.PostgreSQL.16`.
-2. В мастере оставьте порт **5432**, задайте пароль суперпользователя `postgres` и отметьте Command Line Tools (`psql`).
-3. Служба `postgresql-x64-16` должна быть запущена:
-
-```powershell
-psql -U postgres -c "SELECT version();"
-```
-
-### 1. Роль и база
-
-Под суперпользователем, база `postgres` (`psql -U postgres -d postgres`):
+Под суперпользователем, база `postgres` (`psql -U postgres -d postgres`). Если роль или база уже есть, команды упадут — переходите к созданию таблицы.
 
 ```sql
 CREATE USER vovremya_app WITH PASSWORD 'vovremya_ml';
 CREATE DATABASE vovremya_ml OWNER vovremya_app;
 ```
 
-Если роль или база уже есть, команды упадут — это нормально, переходите к шагу 2.
+### 2. Создание таблицы
 
-### 2. Таблица и наполнение
-
-Подключитесь к `vovremya_ml` (`psql -U postgres -d vovremya_ml`) и выполните SQL ниже. Он создаёт `public.feature_rows` и заполняет `source = 'base'` по маршрутам SVO → AER, KZN, KGD, LED (даты от `CURRENT_DATE`). Повторный запуск заменяет только `base`.
+В базе `vovremya_ml` (`psql -U postgres -d vovremya_ml`):
 
 ```sql
-CREATE TABLE IF NOT EXISTS public.feature_rows (
+CREATE TABLE public.feature_rows (
     source TEXT NOT NULL,
     origin TEXT NOT NULL,
     dest TEXT NOT NULL,
@@ -91,106 +79,49 @@ CREATE TABLE IF NOT EXISTS public.feature_rows (
     target_price_7d DOUBLE PRECISION,
     target_price_60d DOUBLE PRECISION,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT feature_rows_pkey PRIMARY KEY (source, origin, dest, departure_date, collected_on)
+    PRIMARY KEY (source, origin, dest, departure_date, collected_on)
 );
 
-CREATE INDEX IF NOT EXISTS feature_rows_origin_dest_idx
-    ON public.feature_rows (origin, dest);
-
 ALTER TABLE public.feature_rows OWNER TO vovremya_app;
-GRANT ALL ON TABLE public.feature_rows TO vovremya_app;
+```
 
-DELETE FROM public.feature_rows WHERE source = 'base';
+### 3. Наполнение
 
+В базе `vovremya_ml` (`psql -U postgres -d vovremya_ml`). Нужно не меньше 20 строк `base` с `target_price`, иначе обучение ответит 503. Маршруты: SVO → AER, KZN, KGD, LED.
+
+```sql
 INSERT INTO public.feature_rows (
     source, origin, dest, departure_date, collected_on,
     days_to_departure, current_price, lag_1, lag_7, lag_14,
     month, is_ru_holiday, days_to_holiday, unique_airlines_window,
     flights_per_day, seat_load_proxy, min_fare_gone_streak,
     neighbor_prev_price, neighbor_next_price, neighbor_avg_diff,
-    horizon_days, target_price, target_price_7d, target_price_60d,
-    updated_at
-)
-SELECT
-    'base',
-    origin,
-    dest,
-    departure_date,
-    collected_on,
-    days_to_departure,
-    current_price,
-    COALESCE(LAG(current_price, 1) OVER w_dep, current_price),
-    COALESCE(LAG(current_price, 7) OVER w_dep, current_price),
-    COALESCE(LAG(current_price, 14) OVER w_dep, current_price),
-    EXTRACT(MONTH FROM departure_date)::INTEGER,
-    0,
-    15,
-    unique_airlines_window,
-    flights_per_day,
-    seat_load_proxy,
-    0,
-    COALESCE(LAG(current_price) OVER w_snap, current_price),
-    COALESCE(LEAD(current_price) OVER w_snap, current_price),
-    current_price - (
-        COALESCE(LAG(current_price) OVER w_snap, current_price)
-        + COALESCE(LEAD(current_price) OVER w_snap, current_price)
-    ) / 2.0,
-    horizon_days,
-    ROUND(current_price * (1.0 + horizon_days * 0.002)),
-    ROUND(current_price * 1.03),
-    CASE
-        WHEN horizon_days = 60 THEN ROUND(current_price * 1.08)
-        ELSE NULL
-    END,
-    now()
-FROM (
-    SELECT
-        origin,
-        dest,
-        departure_date,
-        collected_on,
-        days_to_departure,
-        GREATEST(1, LEAST(60, days_to_departure)) AS horizon_days,
-        unique_airlines_window,
-        flights_per_day,
-        0.55 + LEAST(days_to_departure, 60) / 200.0 AS seat_load_proxy,
-        (
-            base_price
-            + (60 - LEAST(days_to_departure, 60)) * 18
-            + CASE EXTRACT(DOW FROM departure_date)::INTEGER
-                WHEN 5 THEN 400
-                WHEN 6 THEN 500
-                WHEN 0 THEN 250
-                ELSE 0
-              END
-            + CASE WHEN EXTRACT(MONTH FROM departure_date)::INTEGER IN (1, 5, 6, 7, 8, 12)
-                THEN 600 ELSE 0 END
-        )::DOUBLE PRECISION AS current_price
-    FROM (
-        SELECT
-            r.origin,
-            r.dest,
-            r.base_price,
-            r.unique_airlines_window,
-            r.flights_per_day,
-            d::date AS departure_date,
-            c::date AS collected_on,
-            (d::date - c::date) AS days_to_departure
-        FROM (
-            VALUES
-                ('SVO', 'AER', 8200, 4, 12),
-                ('SVO', 'KZN', 4500, 3, 10),
-                ('SVO', 'KGD', 6100, 3, 8),
-                ('SVO', 'LED', 4300, 5, 16)
-        ) AS r(origin, dest, base_price, unique_airlines_window, flights_per_day)
-        CROSS JOIN generate_series(CURRENT_DATE + 7, CURRENT_DATE + 70, INTERVAL '7 days') AS d
-        CROSS JOIN generate_series(CURRENT_DATE - 35, CURRENT_DATE - 5, INTERVAL '1 day') AS c
-        WHERE c::date < d::date
-    ) AS grid
-) AS priced
-WINDOW
-    w_dep AS (PARTITION BY origin, dest, departure_date ORDER BY collected_on),
-    w_snap AS (PARTITION BY origin, dest, collected_on ORDER BY departure_date);
+    horizon_days, target_price, target_price_7d, target_price_60d
+) VALUES
+    ('base', 'SVO', 'AER', '2027-01-20', '2026-11-21', 60, 8200, 8100, 8000, 7900, 1, 0, 15, 4, 12, 0.70, 0, 8150, 8300, -25, 60, 8700, 8400, 8700),
+    ('base', 'SVO', 'AER', '2027-01-20', '2026-11-28', 53, 8350, 8200, 8100, 8000, 1, 0, 15, 4, 12, 0.72, 0, 8280, 8450, -15, 53, 8700, 8500, NULL),
+    ('base', 'SVO', 'AER', '2027-01-27', '2026-11-21', 67, 8100, 8000, 7900, 7800, 1, 0, 15, 4, 12, 0.68, 0, 8200, 8000, 0, 60, 8600, 8300, 8600),
+    ('base', 'SVO', 'AER', '2027-01-27', '2026-11-28', 60, 8250, 8100, 8000, 7900, 1, 0, 15, 4, 12, 0.70, 0, 8350, 8150, 0, 60, 8600, 8400, 8600),
+    ('base', 'SVO', 'AER', '2027-02-03', '2026-11-21', 74, 8000, 7900, 7800, 7700, 2, 0, 15, 4, 12, 0.66, 0, 8100, 7900, 0, 60, 8500, 8200, 8500),
+    ('base', 'SVO', 'AER', '2027-02-03', '2026-11-28', 67, 8150, 8000, 7900, 7800, 2, 0, 15, 4, 12, 0.68, 0, 8250, 8050, 0, 60, 8500, 8300, 8500),
+    ('base', 'SVO', 'KZN', '2027-01-20', '2026-11-21', 60, 4500, 4450, 4400, 4350, 1, 0, 15, 3, 10, 0.65, 0, 4480, 4600, -40, 60, 4800, 4600, 4800),
+    ('base', 'SVO', 'KZN', '2027-01-20', '2026-11-28', 53, 4600, 4500, 4450, 4400, 1, 0, 15, 3, 10, 0.67, 0, 4550, 4700, -25, 53, 4800, 4700, NULL),
+    ('base', 'SVO', 'KZN', '2027-01-27', '2026-11-21', 67, 4400, 4350, 4300, 4250, 1, 0, 15, 3, 10, 0.63, 0, 4500, 4300, 0, 60, 4700, 4500, 4700),
+    ('base', 'SVO', 'KZN', '2027-01-27', '2026-11-28', 60, 4500, 4400, 4350, 4300, 1, 0, 15, 3, 10, 0.65, 0, 4600, 4400, 0, 60, 4700, 4600, 4700),
+    ('base', 'SVO', 'KZN', '2027-02-03', '2026-11-21', 74, 4300, 4250, 4200, 4150, 2, 0, 15, 3, 10, 0.62, 0, 4400, 4200, 0, 60, 4600, 4400, 4600),
+    ('base', 'SVO', 'KZN', '2027-02-03', '2026-11-28', 67, 4400, 4300, 4250, 4200, 2, 0, 15, 3, 10, 0.64, 0, 4500, 4300, 0, 60, 4600, 4500, 4600),
+    ('base', 'SVO', 'KGD', '2027-01-20', '2026-11-21', 60, 6100, 6050, 6000, 5950, 1, 0, 15, 3, 8, 0.64, 0, 6080, 6200, -40, 60, 6500, 6300, 6500),
+    ('base', 'SVO', 'KGD', '2027-01-20', '2026-11-28', 53, 6200, 6100, 6050, 6000, 1, 0, 15, 3, 8, 0.66, 0, 6150, 6300, -25, 53, 6500, 6400, NULL),
+    ('base', 'SVO', 'KGD', '2027-01-27', '2026-11-21', 67, 6000, 5950, 5900, 5850, 1, 0, 15, 3, 8, 0.62, 0, 6100, 5900, 0, 60, 6400, 6200, 6400),
+    ('base', 'SVO', 'KGD', '2027-01-27', '2026-11-28', 60, 6100, 6000, 5950, 5900, 1, 0, 15, 3, 8, 0.64, 0, 6200, 6000, 0, 60, 6400, 6300, 6400),
+    ('base', 'SVO', 'KGD', '2027-02-03', '2026-11-21', 74, 5900, 5850, 5800, 5750, 2, 0, 15, 3, 8, 0.60, 0, 6000, 5800, 0, 60, 6300, 6100, 6300),
+    ('base', 'SVO', 'KGD', '2027-02-03', '2026-11-28', 67, 6000, 5900, 5850, 5800, 2, 0, 15, 3, 8, 0.62, 0, 6100, 5900, 0, 60, 6300, 6200, 6300),
+    ('base', 'SVO', 'LED', '2027-01-20', '2026-11-21', 60, 4300, 4250, 4200, 4150, 1, 0, 15, 5, 16, 0.72, 0, 4280, 4400, -40, 60, 4600, 4400, 4600),
+    ('base', 'SVO', 'LED', '2027-01-20', '2026-11-28', 53, 4400, 4300, 4250, 4200, 1, 0, 15, 5, 16, 0.74, 0, 4350, 4500, -25, 53, 4600, 4500, NULL),
+    ('base', 'SVO', 'LED', '2027-01-27', '2026-11-21', 67, 4200, 4150, 4100, 4050, 1, 0, 15, 5, 16, 0.70, 0, 4300, 4100, 0, 60, 4500, 4300, 4500),
+    ('base', 'SVO', 'LED', '2027-01-27', '2026-11-28', 60, 4300, 4200, 4150, 4100, 1, 0, 15, 5, 16, 0.72, 0, 4400, 4200, 0, 60, 4500, 4400, 4500),
+    ('base', 'SVO', 'LED', '2027-02-03', '2026-11-21', 74, 4100, 4050, 4000, 3950, 2, 0, 15, 5, 16, 0.68, 0, 4200, 4000, 0, 60, 4400, 4200, 4400),
+    ('base', 'SVO', 'LED', '2027-02-03', '2026-11-28', 67, 4200, 4100, 4050, 4000, 2, 0, 15, 5, 16, 0.70, 0, 4300, 4100, 0, 60, 4400, 4300, 4400);
 ```
 
 Проверка:
@@ -212,7 +143,7 @@ psql "postgresql://vovremya_app:vovremya_ml@localhost:5432/vovremya_ml" -c "SELE
 
 ## Запуск в Docker
 
-1. Поставьте PostgreSQL на хост, создайте базу `vovremya_ml` и выполните SQL из раздела «База данных».
+1. Поставьте PostgreSQL на хост и выполните SQL из раздела «База данных»: база, таблица, затем наполнение.
 2. Скопируйте `.env.example` в `.env` и подставьте учётные данные. Compose **не стартует**, пока не заданы `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`.
 3. Из корня репозитория:
 
@@ -231,7 +162,7 @@ RabbitMQ (`5672`, `15672`) проброшен только на `127.0.0.1`. Bac
 
 Модель сохраняется в volume `backend_models` (`models/pipeline.joblib`). Обучение и прогноз читают `public.feature_rows` (маршруты — те, что есть в таблице). Цель — колонка `target_price`, при `NULL` берётся `target_price_60d`. Горизонт запроса ограничивается 60 днями.
 
-После SQL из раздела «База данных» в таблице есть `base`-строки (не меньше 20 с `target_price` — иначе `POST /api/v1/train` отвечает 503). При старте API, если файла модели ещё нет, LightGBM обучается сам. Перед каждым прогнозом модель **не** переобучается.
+После наполнения в таблице 24 строки `base` — этого хватает для `POST /api/v1/train`. При старте API, если файла модели ещё нет, LightGBM обучается сам. Перед каждым прогнозом модель **не** переобучается.
 
 Consumer очереди уже крутится внутри API (фоновый поток). Отдельный воркер на ту же очередь не запускайте.
 
