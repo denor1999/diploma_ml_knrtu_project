@@ -1,7 +1,30 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: diploma-postgres
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Задел под ИИ-ассистента: в обычный запуск не входит.
+  # Поднять отдельно: docker compose --profile assistant up -d ollama
   ollama:
     image: ollama/ollama:latest
     container_name: diploma-ollama
+    profiles:
+      - assistant
     ports:
       - "127.0.0.1:11434:11434"
     volumes:
@@ -31,17 +54,18 @@ services:
       DEFAULT_MODEL: ${DEFAULT_MODEL:-llama3.2:1b}
       ML_MODEL_PATH: ${ML_MODEL_PATH:-models/pipeline.joblib}
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:?}:${RABBITMQ_DEFAULT_PASS:?}@rabbitmq:5672/
-      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@${POSTGRES_HOST:-host.docker.internal}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:?}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
     volumes:
       - backend_models:/app/models
       - ./backend/app:/app/app
     depends_on:
-      - ollama
-      - rabbitmq
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
     restart: unless-stopped
 
 volumes:
+  postgres_data:
   ollama_data:
   backend_models:
